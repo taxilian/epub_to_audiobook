@@ -4,12 +4,75 @@ from typing import List, Tuple
 
 import ebooklib
 from bs4 import BeautifulSoup
+from bs4.element import NavigableString, Tag
 from ebooklib import epub
 
 from audiobook_generator.book_parsers.base_book_parser import BaseBookParser
 from audiobook_generator.config.general_config import GeneralConfig
 
 logger = logging.getLogger(__name__)
+
+
+def extract_text_with_formatting(soup) -> str:
+    SKIP_TAGS = {'script', 'style', 'head', 'meta', 'link', 'title', 'noscript', 'iframe', 'object', 'embed'}
+    BLOCK_TAGS = {'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'div', 'section', 'article', 'li', 'td', 'th', 'blockquote', 'pre'}
+    END_PUNCTUATION = {'.', '!', '?', '"', "'", ')', ']', '}', '…', '...'}
+    
+    def ends_with_punctuation(text: str) -> bool:
+        stripped = text.rstrip()
+        if not stripped:
+            return False
+        return stripped[-1] in END_PUNCTUATION or stripped[-3:] == '...'
+    
+    def process_element(elem, in_emphasis=False, in_strong=False):
+        if isinstance(elem, NavigableString):
+            text = str(elem)
+            if text.strip() == "":
+                return ""
+            return text
+        
+        if not isinstance(elem, Tag):
+            return ""
+        
+        if elem.name in SKIP_TAGS:
+            return ""
+        
+        if elem.name in ['em', 'i']:
+            return "*" + process_children(elem, in_emphasis=True, in_strong=in_strong) + "*"
+        elif elem.name in ['strong', 'b']:
+            return "*" + process_children(elem, in_emphasis=in_emphasis, in_strong=True) + "*"
+        elif elem.name in BLOCK_TAGS:
+            content = process_children(elem, in_emphasis=False, in_strong=False)
+            content = content.strip()
+            if not content:
+                return ""
+            if not ends_with_punctuation(content):
+                content += "."
+            return content + " @BRK#"
+        elif elem.name == 'br':
+            return " @BRK#"
+        elif elem.name in ['span', 'a']:
+            return process_children(elem, in_emphasis=in_emphasis, in_strong=in_strong)
+        else:
+            return process_children(elem, in_emphasis=in_emphasis, in_strong=in_strong)
+    
+    def process_children(parent, in_emphasis=False, in_strong=False):
+        result = []
+        for child in parent.children:
+            text = process_element(child, in_emphasis, in_strong)
+            if text:
+                result.append(text)
+        return "".join(result)
+    
+    body = soup.find('body')
+    if body:
+        text = process_children(body)
+    else:
+        text = process_children(soup)
+    
+    text = re.sub(r'[ \t]+', ' ', text)
+    
+    return text.strip()
 
 
 class EpubBookParser(BaseBookParser):
@@ -45,10 +108,13 @@ class EpubBookParser(BaseBookParser):
         for item in self.book.get_items_of_type(ebooklib.ITEM_DOCUMENT):
             content = item.get_content()
             soup = BeautifulSoup(content, "lxml-xml")
-            raw = soup.get_text(strip=False)
+            
+            # Use new extraction that preserves formatting
+            raw = extract_text_with_formatting(soup)
             logger.debug(f"Raw text: <{raw[:]}>")
 
             # Replace excessive whitespaces and newline characters based on the mode
+            # Note: @BRK# markers are preserved from the extraction
             if self.config.newline_mode == "single":
                 cleaned_text = re.sub(r"[\n]+", break_string, raw.strip())
             elif self.config.newline_mode == "double":
@@ -59,7 +125,8 @@ class EpubBookParser(BaseBookParser):
                 raise ValueError(f"Invalid newline mode: {self.config.newline_mode}")
 
             logger.debug(f"Cleaned text step 1: <{cleaned_text[:]}>")
-            cleaned_text = re.sub(r"\s+", " ", cleaned_text)
+            # Don't collapse @BRK# markers, only regular whitespace
+            cleaned_text = re.sub(r"(?<!@BRK)[ \t]+", " ", cleaned_text)
             logger.debug(f"Cleaned text step 2: <{cleaned_text[:100]}>")
 
             # Removes end-note numbers
