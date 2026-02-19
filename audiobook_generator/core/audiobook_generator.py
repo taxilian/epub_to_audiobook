@@ -1,6 +1,7 @@
 import logging
 import multiprocessing
 import os
+import time
 
 from audiobook_generator.book_parsers.base_book_parser import get_book_parser
 from audiobook_generator.config.general_config import GeneralConfig
@@ -117,6 +118,9 @@ class AudiobookGenerator:
             logger.info(
                 f"Converting chapters from {self.config.chapter_start} to {self.config.chapter_end}."
             )
+            
+            # Track start time for ETA calculations
+            start_time = time.time()
 
             # Initialize total_characters to 0
             total_characters = get_total_chars(
@@ -161,13 +165,29 @@ class AudiobookGenerator:
                         chapter_title = chapters_to_process[idx - self.config.chapter_start][0]
                         failed_chapters.append((idx, chapter_title))
 
+            # Calculate completion stats
+            end_time = time.time()
+            total_time = end_time - start_time
+            chapters_completed = len(chapters_to_process) - len(failed_chapters)
+            
             if failed_chapters:
                 logger.warning("The following chapters failed to convert:")
                 for idx, title in failed_chapters:
                     logger.warning(f"  - Chapter {idx}: {title}")
                 logger.info(f"Conversion completed with {len(failed_chapters)} failed chapters. Check your output directory: {self.config.output_folder} and log file: {self.config.log_file} for more details.")
             else:
-                logger.info(f"All chapters converted successfully. Check your output directory: {self.config.output_folder}")
+                logger.info(f"✅ All chapters converted successfully!")
+            
+            # Log final summary with timing
+            logger.info("=" * 60)
+            logger.info("CONVERSION SUMMARY")
+            logger.info("=" * 60)
+            logger.info(f"Chapters: {chapters_completed}/{len(chapters_to_process)} completed")
+            logger.info(f"Total time: {int(total_time // 60)}m {int(total_time % 60)}s")
+            if chapters_completed > 0:
+                logger.info(f"Avg time per chapter: {total_time / chapters_completed:.1f}s")
+            logger.info(f"Output directory: {self.config.output_folder}")
+            logger.info("=" * 60)
 
         except KeyboardInterrupt:
             logger.info("Audiobook generation process interrupted by user (Ctrl+C).")
