@@ -16,13 +16,22 @@ logger = logging.getLogger(__name__)
 def extract_text_with_formatting(soup) -> str:
     SKIP_TAGS = {'script', 'style', 'head', 'meta', 'link', 'title', 'noscript', 'iframe', 'object', 'embed'}
     BLOCK_TAGS = {'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'div', 'section', 'article', 'li', 'td', 'th', 'blockquote', 'pre'}
-    END_PUNCTUATION = {'.', '!', '?', '"', "'", ')', ']', '}', '…', '...'}
-    
+    END_PUNCTUATION = {'.', '!', '?', ':', ';', '"', "'", ')', ']', '}', '…', '...'}
+
     def ends_with_punctuation(text: str) -> bool:
         stripped = text.rstrip()
         if not stripped:
             return False
+        # Don't add period if already ends with @BRK# (it's a marker, not text)
+        if stripped.endswith('@BRK#'):
+            return True
         return stripped[-1] in END_PUNCTUATION or stripped[-3:] == '...'
+
+    def consolidate_breaks(text: str) -> str:
+        """Replace multiple consecutive @BRK# with single @BRK#."""
+        import re
+        # Replace 2+ consecutive @BRK# with single @BRK#
+        return re.sub(r'(@BRK#\s*){2,}', '@BRK# ', text)
     
     def process_element(elem, in_emphasis=False, in_strong=False):
         if isinstance(elem, NavigableString):
@@ -71,6 +80,7 @@ def extract_text_with_formatting(soup) -> str:
         text = process_children(soup)
     
     text = re.sub(r'[ \t]+', ' ', text)
+    text = consolidate_breaks(text)
     
     return text.strip()
 
