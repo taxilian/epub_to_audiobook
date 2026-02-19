@@ -49,5 +49,10 @@ class GeneralConfig:
         self.piper_length_scale = getattr(args, 'piper_length_scale', None)
         self.piper_sentence_silence = getattr(args, 'piper_sentence_silence', None)
 
+        # TTS provider: Qwen3 specific arguments
+        self.qwen3_backend = getattr(args, 'qwen3_backend', 'mlx')
+        self.qwen3_voice_description = getattr(args, 'qwen3_voice_description', None)
+        self.alibaba_model = getattr(args, 'alibaba_model', 'qwen3-tts-flash')
+
     def __str__(self):
         return ",\n".join(f"{key}={value}" for key, value in self.__dict__.items())

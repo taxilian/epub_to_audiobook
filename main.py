@@ -203,6 +203,27 @@ def handle_args():
         help="Phoneme length, a.k.a. speaking rate",
     )
 
+    qwen3_tts_group = parser.add_argument_group(title="qwen3 specific")
+    qwen3_tts_group.add_argument(
+        "--qwen3_backend",
+        type=str,
+        default="mlx",
+        choices=["mlx", "replicate", "alibaba"],
+        help="Backend to use for Qwen3-TTS: mlx (local, Apple Silicon), replicate (cloud), or alibaba (cloud). Default: mlx",
+    )
+    qwen3_tts_group.add_argument(
+        "--qwen3_voice_description",
+        default=None,
+        help="Voice description for Qwen3-TTS voice design mode (e.g., 'A deep male voice with British accent').",
+    )
+    qwen3_tts_group.add_argument(
+        "--alibaba_model",
+        type=str,
+        default="qwen3-tts-flash",
+        choices=["qwen3-tts-flash", "qwen3-tts-instruct-flash"],
+        help="Model to use for Alibaba Cloud backend. Default: qwen3-tts-flash",
+    )
+
     args = parser.parse_args()
     return GeneralConfig(args)
 
