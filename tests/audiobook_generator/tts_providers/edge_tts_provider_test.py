@@ -1,8 +1,12 @@
 import unittest
+import json
+import tempfile
+import os
 from unittest.mock import MagicMock
 
 from audiobook_generator.config.general_config import GeneralConfig
-from audiobook_generator.tts_providers.edge_tts_provider import CommWithPauses
+from audiobook_generator.tts_providers.edge_tts_provider import CommWithPauses, EdgeTTSProvider
+from audiobook_generator.core.audio_tags import AudioTags
 
 
 def get_edge_config():
@@ -113,6 +117,76 @@ class TestEdgeTtsProvider(unittest.TestCase):
         # Exactly 5 characters - punctuation only (should be filtered)
         self.assertFalse(self.comm_with_pauses._is_meaningful_text("'...'"))
         self.assertFalse(self.comm_with_pauses._is_meaningful_text(",,,,,"))
+    
+    def test_dynamic_voice_with_json_config(self):
+        """Test that EdgeTTS provider skips validation for JSON voice config"""
+        # Create a config with JSON voice configuration
+        args = MagicMock(
+            input_file='test.epub',
+            output_folder='output',
+            preview=False,
+            output_text=False,
+            log='INFO',
+            newline_mode='double',
+            chapter_start=1,
+            chapter_end=-1,
+            remove_endnotes=False,
+            tts='edge',
+            language='en-US',
+            voice_name='{"default":"en-US-GuyNeural","rules":[]}',  # JSON config
+            output_format='audio-24khz-48kbitrate-mono-mp3',
+            model_name='',
+            break_duration='1250',
+            voice_rate='0',
+            voice_pitch='0',
+            voice_volume='0',
+            proxy=None
+        )
+        config = GeneralConfig(args)
+        
+        # Should not raise validation error for JSON config
+        provider = EdgeTTSProvider(config)
+        self.assertIsNotNone(provider)
+    
+    def test_dynamic_voice_with_file_config(self):
+        """Test that EdgeTTS provider skips validation for @file.json config"""
+        # Create a temporary config file
+        with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
+            json.dump({
+                "default": "en-US-AriaNeural",
+                "rules": []
+            }, f)
+            temp_path = f.name
+        
+        try:
+            args = MagicMock(
+                input_file='test.epub',
+                output_folder='output',
+                preview=False,
+                output_text=False,
+                log='INFO',
+                newline_mode='double',
+                chapter_start=1,
+                chapter_end=-1,
+                remove_endnotes=False,
+                tts='edge',
+                language='en-US',
+                voice_name=f'@{temp_path}',  # File config
+                output_format='audio-24khz-48kbitrate-mono-mp3',
+                model_name='',
+                break_duration='1250',
+                voice_rate='0',
+                voice_pitch='0',
+                voice_volume='0',
+                proxy=None
+            )
+            config = GeneralConfig(args)
+            
+            # Should not raise validation error for @file config
+            provider = EdgeTTSProvider(config)
+            self.assertIsNotNone(provider)
+        finally:
+            os.unlink(temp_path)
         
         # Exactly 5 characters - with alphanumeric (should be kept)
         self.assertTrue(self.comm_with_pauses._is_meaningful_text("A...."))
