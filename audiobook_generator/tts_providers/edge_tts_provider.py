@@ -13,6 +13,7 @@ from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.utils.utils import (
     set_audio_tags,
     split_text,
+    resolve_parameter,
 )
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 
@@ -196,13 +197,23 @@ class EdgeTTSProvider(BaseTTSProvider):
         return f"{self.config}"
 
     def validate_config(self):
-        # no need to send request to edge-tts to get supported voices, just use the hardcoded list.
-        # supported_voices = asyncio.run(get_supported_voices())
+        # Skip validation if voice_name is None (will use default)
+        if not self.config.voice_name:
+            return
+            
+        # Skip validation if voice_name is a JSON config or file reference
+        voice_name = self.config.voice_name
+        if voice_name.strip().startswith('{') or voice_name.strip().startswith('@'):
+            # This is a JSON config or file reference, validation will happen at runtime
+            logger.debug("Voice name is a JSON config or file reference, skipping validation")
+            return
+        
+        # For simple voice names, validate against supported voices
         supported_voices = get_edge_tts_supported_voices()
-        # logger.debug(f"Supported voices: {supported_voices}")
-        if self.config.voice_name not in supported_voices:
+        if voice_name not in supported_voices:
+            print(f"Supported voices are: {supported_voices}")
             raise ValueError(
-                f"EdgeTTS: Unsupported voice name: {self.config.voice_name}"
+                f"EdgeTTS: Unsupported voice name: {voice_name}, supported voices are: {supported_voices}"
             )
 
     def text_to_speech(
@@ -226,15 +237,33 @@ class EdgeTTSProvider(BaseTTSProvider):
 
             for retry in range(MAX_RETRIES):
                 try:
+                    # Resolve voice_name which might include other parameters
+                    voice_params = resolve_parameter(self.config.voice_name, audio_tags) if self.config.voice_name and (self.config.voice_name.startswith('@') or self.config.voice_name.strip().startswith('{')) else self.config.voice_name
+                    
+                    # Handle parameter groups
+                    if isinstance(voice_params, dict):
+                        voice_name = voice_params.get('voice_name', self.config.voice_name)
+                        voice_rate = voice_params.get('voice_rate', self.config.voice_rate)
+                        voice_volume = voice_params.get('voice_volume', self.config.voice_volume)
+                        voice_pitch = voice_params.get('voice_pitch', self.config.voice_pitch)
+                        break_duration = voice_params.get('break_duration', self.config.break_duration)
+                    else:
+                        # Simple string - just the voice name
+                        voice_name = voice_params
+                        voice_rate = self.config.voice_rate
+                        voice_volume = self.config.voice_volume
+                        voice_pitch = self.config.voice_pitch
+                        break_duration = self.config.break_duration
+                    
                     communicate = CommWithPauses(
                         text=chunk,
-                        voice_name=self.config.voice_name,
+                        voice_name=voice_name,
                         break_string=self.get_break_string().strip(),
-                        break_duration=int(self.config.break_duration),
+                        break_duration=int(break_duration),
                         output_format_ext=self.get_output_file_extension(),
-                        rate=self.config.voice_rate,
-                        volume=self.config.voice_volume,
-                        pitch=self.config.voice_pitch,
+                        rate=voice_rate,
+                        volume=voice_volume,
+                        pitch=voice_pitch,
                         proxy=self.config.proxy,
                     )
                     segment = asyncio.run(communicate.get_audio_segment())

@@ -9,7 +9,7 @@ import requests
 
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.config.general_config import GeneralConfig
-from audiobook_generator.utils.utils import split_text, set_audio_tags, merge_audio_segments
+from audiobook_generator.utils.utils import split_text, set_audio_tags, merge_audio_segments, resolve_parameter
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 
 logger = logging.getLogger(__name__)
@@ -91,6 +91,13 @@ class AzureTTSProvider(BaseTTSProvider):
             output_file: str,
             audio_tags: AudioTags,
     ):
+        # Resolve voice_name using dynamic configuration
+        voice_name = resolve_parameter(self.config.voice_name, audio_tags)
+        
+        # Handle parameter groups if voice_name is a dictionary
+        if isinstance(voice_name, dict):
+            voice_name = voice_name.get('voice_name', self.config.voice_name)
+        
         # Adjust this value based on your testing
         max_chars = 1800 if self.config.language.startswith("zh") else 3000
 
@@ -113,7 +120,7 @@ class AzureTTSProvider(BaseTTSProvider):
                 self.get_break_string().strip(),
                 f" <break time='{self.config.break_duration}ms' /> ",
             )  # strip in case leading bank is missing
-            ssml = f"<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='{self.config.language}'><voice name='{self.config.voice_name}'>{escaped_text}</voice></speak>"
+            ssml = f"<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='{self.config.language}'><voice name='{voice_name}'>{escaped_text}</voice></speak>"
             logger.debug(f"SSML: [{ssml}]")
 
             for retry in range(MAX_RETRIES):
@@ -182,10 +189,12 @@ class AzureTTSProvider(BaseTTSProvider):
             raise ValueError(
                 f"AzureTTS: Unsupported language: {self.config.language}"
             )
-        if self.config.voice_name not in get_azure_supported_voices():
-            raise ValueError(
-                f"AzureTTS: Unsupported voice name: {self.config.voice_name}"
-            )
+        # Skip voice_name validation for dynamic configurations
+        if self.config.voice_name and not (self.config.voice_name.startswith("@") or self.config.voice_name.startswith("{")):
+            if self.config.voice_name not in get_azure_supported_voices():
+                raise ValueError(
+                    f"AzureTTS: Unsupported voice name: {self.config.voice_name}"
+                )
         if self.config.output_format not in get_azure_supported_output_formats():
             raise ValueError(
                 f"AzureTTS: Unsupported output format: {self.config.output_format}"

@@ -1,16 +1,152 @@
 import logging
-from typing import List
+from typing import List, Dict, Any, Union
 import tempfile
 import os
 import io
+import json
+import re
 from pydub import AudioSegment
 from mutagen.id3._frames import TIT2, TPE1, TALB, TRCK
-from mutagen.id3 import ID3, ID3NoHeaderError
-from typing import List
+from mutagen.id3 import ID3
+from mutagen.id3._util import ID3NoHeaderError
 from sentencex import segment
-import os
+from audiobook_generator.core.audio_tags import AudioTags
 
 logger = logging.getLogger(__name__)
+
+
+def resolve_parameter(param_value: str, audio_tags: AudioTags) -> Union[str, Dict[str, Any]]:
+    """
+    Resolves a parameter value that can be:
+    - A simple string value (returned as-is)
+    - A JSON document string with default + rules
+    - A filename prefixed with '@' to load JSON from file
+    
+    Args:
+        param_value: Simple value, JSON string, or @filename
+        audio_tags: AudioTags object containing fields to match against
+        
+    Returns:
+        Resolved parameter value - can be a string or dict of values
+        
+    Raises:
+        ValueError: If JSON is malformed, file not found, or missing required fields
+        FileNotFoundError: If @filename does not exist
+        
+    JSON Structure:
+    {
+        "default": "fallback_value" OR {"param1": "value1", "param2": "value2"},
+        "rules": [
+            {
+                "field": "title|author|book_title|idx",
+                "match": "exact_string_match",  # OR
+                "regex": "regex_pattern",
+                "value": "result_value" OR {"param1": "value1", "param2": "value2"}
+            }
+        ]
+    }
+    
+    If value is a dict (parameter group), all parameters in the group are returned.
+    This allows configuring multiple related parameters together.
+    """
+    param_value = param_value.strip()
+    
+    # Check for @filename syntax
+    if param_value.startswith('@'):
+        filename = param_value[1:]
+        if not filename:
+            raise ValueError("Empty filename after '@' prefix")
+        
+        try:
+            with open(filename, 'r', encoding='utf-8') as f:
+                json_content = f.read()
+        except FileNotFoundError:
+            raise FileNotFoundError(f"Configuration file not found: {filename}")
+        except PermissionError:
+            raise ValueError(f"Permission denied reading configuration file: {filename}")
+        except Exception as e:
+            raise ValueError(f"Error reading configuration file {filename}: {str(e)}")
+        
+        try:
+            config = json.loads(json_content)
+        except json.JSONDecodeError as e:
+            raise ValueError(f"Invalid JSON in file {filename}: {str(e)}")
+    
+    # Check for direct JSON
+    elif param_value.startswith('{'):
+        try:
+            config = json.loads(param_value)
+        except json.JSONDecodeError as e:
+            raise ValueError(f"Invalid JSON configuration: {str(e)}\n"
+                           f"Expected format: {{'default': 'value', 'rules': [...]}}")
+    
+    # Simple string - return as-is
+    else:
+        return param_value
+    
+    # Validate JSON structure
+    if 'default' not in config:
+        raise ValueError("JSON config must have 'default' field")
+    if 'rules' not in config:
+        raise ValueError("JSON config must have 'rules' field")
+    if not isinstance(config['rules'], list):
+        raise ValueError("'rules' field must be an array")
+    
+    # Get audio_tags field values
+    audio_tags_dict = {
+        'title': audio_tags.title,
+        'author': audio_tags.author,
+        'book_title': audio_tags.book_title,
+        'idx': str(audio_tags.idx)
+    }
+    
+    # Start with default value (can be string or dict)
+    result = config['default']
+    
+    # Apply rules (last match wins)
+    for i, rule in enumerate(config['rules']):
+        # Validate rule structure
+        if 'field' not in rule:
+            raise ValueError(f"Rule {i} must have 'field' field")
+        if 'value' not in rule:
+            raise ValueError(f"Rule {i} must have 'value' field")
+        
+        field = rule['field']
+        if field not in audio_tags_dict:
+            raise ValueError(f"Invalid field: {field}. Must be one of: title, author, book_title, idx")
+        
+        # Check for match type
+        has_match = 'match' in rule
+        has_regex = 'regex' in rule
+        
+        if not has_match and not has_regex:
+            raise ValueError(f"Rule {i} must have either 'match' or 'regex' field")
+        if has_match and has_regex:
+            raise ValueError(f"Rule {i} cannot have both 'match' and 'regex' fields")
+        
+        field_value = audio_tags_dict[field]
+        
+        # Check if rule matches
+        if has_match:
+            if field_value == rule['match']:
+                result = rule['value']
+                logger.debug(f"Rule {i} matched: field={field}, match={rule['match']}, value={rule['value']}")
+        
+        elif has_regex:
+            try:
+                if re.search(rule['regex'], field_value):
+                    result = rule['value']
+                    logger.debug(f"Rule {i} matched: field={field}, regex={rule['regex']}, value={rule['value']}")
+            except re.error as e:
+                raise ValueError(f"Invalid regex in rule {i}: {str(e)}")
+    
+    # Log result appropriately
+    if isinstance(result, dict):
+        logger.debug(f"Parameter resolved to dict with {len(result)} parameters")
+    else:
+        logger.debug(f"Parameter resolved from '{param_value[:50] if len(param_value) > 50 else param_value}' to '{result}'")
+    
+    return result
 
 
 def split_text(text: str, max_chars: int, language: str) -> List[str]:

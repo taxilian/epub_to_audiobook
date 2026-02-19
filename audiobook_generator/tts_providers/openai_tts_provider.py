@@ -9,7 +9,7 @@ from openai import OpenAI
 
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.config.general_config import GeneralConfig
-from audiobook_generator.utils.utils import split_text, set_audio_tags, merge_audio_segments
+from audiobook_generator.utils.utils import split_text, set_audio_tags, merge_audio_segments, resolve_parameter
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 
 
@@ -63,6 +63,21 @@ class OpenAITTSProvider(BaseTTSProvider):
         return super().__str__()
 
     def text_to_speech(self, text: str, output_file: str, audio_tags: AudioTags):
+        # Resolve parameters using dynamic configuration
+        resolved = resolve_parameter(self.config.voice_name or "alloy", audio_tags)
+        
+        # Handle parameter groups
+        if isinstance(resolved, dict):
+            model_name = resolved.get('model_name', self.config.model_name)
+            voice_name = resolved.get('voice_name', self.config.voice_name)
+            speed = resolved.get('speed', self.config.speed)
+            instructions = resolved.get('instructions', self.config.instructions)
+        else:
+            model_name = self.config.model_name
+            voice_name = resolved
+            speed = self.config.speed
+            instructions = self.config.instructions
+            
         # Reason: The max num of input tokens is 2000 for gpt-4o-mini-tts https://platform.openai.com/docs/models/gpt-4o-mini-tts. One token is ~4 chars in English but ~1 word/char in Chinese.
         # So we reduce the max num of chars from 4000 to 1800 to avoid the input tokens limit.
         # TODO: detect the language and set the max num of chars accordingly.
@@ -83,14 +98,20 @@ class OpenAITTSProvider(BaseTTSProvider):
             )
 
             # NO retry for OpenAI TTS because SDK has built-in retry logic
-            response = self.client.audio.speech.create(
-                model=self.config.model_name,
-                voice=self.config.voice_name,
-                speed=self.config.speed,
-                instructions=self.config.instructions,
-                input=chunk,
-                response_format=self.config.output_format,
-            )
+            # Build the request parameters
+            params = {
+                "model": model_name,
+                "voice": voice_name,
+                "speed": speed,
+                "input": chunk,
+                "response_format": self.config.output_format,
+            }
+            
+            # Only add instructions if the model supports it (gpt-4o-mini-tts)
+            if model_name == "gpt-4o-mini-tts" and instructions:
+                params["instructions"] = instructions
+                
+            response = self.client.audio.speech.create(**params)
 
             # Log response details
             logger.debug(f"Remote server response: status_code={response.response.status_code}, "
