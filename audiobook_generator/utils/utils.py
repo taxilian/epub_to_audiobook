@@ -1,5 +1,5 @@
 import logging
-from typing import List, Dict, Any, Union
+from typing import List, Dict, Any, Optional, Union
 import tempfile
 import os
 import io
@@ -312,7 +312,7 @@ def is_special_char(char: str) -> bool:
     return result
 
 
-def save_segment_tmp(segment: io.BytesIO, output_format: str, prefix: str = None) -> str:
+def save_segment_tmp(segment: io.BytesIO, output_format: str, prefix: Optional[str] = None) -> str:
     """
     Save audio segment to a temporary file
     
@@ -356,7 +356,10 @@ def pydub_merge_audio_segments(tmp_files: List[str], output_file: str, output_fo
         
     # Export to final output file
     logger.debug(f"Exporting to final output file: {output_file}")
-    combined.export(output_file, format=output_format)
+    export_kwargs = {"format": output_format}
+    if output_format == "m4a":
+        export_kwargs = {"format": "mp4", "codec": "aac"}
+    combined.export(output_file, **export_kwargs)
     logger.debug(f"Final output file exported: {output_file}")
 
     # Delete the temporary files

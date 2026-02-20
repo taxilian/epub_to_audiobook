@@ -1,5 +1,5 @@
-import hashlib
 import io
+import importlib.util
 import logging
 import math
 import os
@@ -7,35 +7,26 @@ import re
 import time
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import List, Optional, Any
+from typing import Optional, Any, cast
 
 import numpy as np
-from pydub import AudioSegment
-
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.utils.utils import split_text, set_audio_tags, resolve_parameter
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
-
-
-def load_voice_ref_text(ref_audio_path: str) -> str:
-    """Load the reference text from voice metadata file."""
-    import json
-    from pathlib import Path
-    
-    metadata_path = Path(ref_audio_path).parent / f"{Path(ref_audio_path).name}.json"
-    if metadata_path.exists():
-        try:
-            with open(metadata_path, "r") as f:
-                metadata = json.load(f)
-            ref_text = metadata.get("ref_text")
-            if ref_text:
-                return ref_text
-        except Exception:
-            pass
-    
-    # Default fallback text
-    return "The quick brown fox jumps over the lazy dog. Voice characterization requires diverse phonemes, varied pacing, and natural intonation patterns. Hello — this is a sample of the voice I will use for narration."
+from audiobook_generator.tts_providers.qwen3_shared import (
+    REPLICATE_MODEL,
+    ALIBABA_BASE_URL,
+    DEFAULT_ALIBABA_MODEL,
+    DEFAULT_MLX_BASE_MODEL_06,
+    DEFAULT_MLX_BASE_MODEL,
+    DEFAULT_MLX_CUSTOMVOICE_MODEL_06,
+    DEFAULT_MLX_CUSTOMVOICE_MODEL,
+    DEFAULT_MLX_VOICEDESIGN_MODEL,
+    load_voice_ref_text,
+    resolve_voice_reference,
+    read_replicate_output,
+)
 
 
 
@@ -45,17 +36,6 @@ logger = logging.getLogger(__name__)
 BACKEND_MLX = "mlx"
 BACKEND_REPLICATE = "replicate"
 BACKEND_ALIBABA = "alibaba"
-
-# Replicate model
-REPLICATE_MODEL = "qwen/qwen3-tts"
-
-# Alibaba Cloud API
-ALIBABA_BASE_URL = "https://dashscope-intl.aliyuncs.com/api/v1"
-DEFAULT_ALIBABA_MODEL = "qwen3-tts-flash"
-
-# Default MLX models
-DEFAULT_MLX_BASE_MODEL = "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-bf16"
-DEFAULT_MLX_VOICEDESIGN_MODEL = "mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-bf16"
 
 # Language mappings
 LANGUAGE_MAPPINGS = {
@@ -113,7 +93,7 @@ class Qwen3Backend(ABC):
         
         Args:
             text: Text to synthesize
-            mode: 'custom_voice', 'voice_clone', or 'voice_design'
+            mode: 'custom_voice', 'voice_clone', 'custom_voice_clone', or 'voice_design'
             **kwargs: Backend-specific parameters
             
         Returns:
@@ -130,40 +110,80 @@ class MlxBackend(Qwen3Backend):
         self._models = {}
         
     def validate_config(self):
-        try:
-            from mlx_audio.tts.utils import load_model
-        except ImportError:
+        if importlib.util.find_spec("mlx_audio.tts.utils") is None:
             raise ImportError("mlx-audio is required. Install with: pip install mlx-audio")
     
     def _get_model(self, model_name: str):
         if model_name not in self._models:
             from mlx_audio.tts.utils import load_model
             logger.info(f"Loading MLX model: {model_name}")
-            self._models[model_name] = load_model(model_name, fix_mistral_regex=True)
+            load_model_any = cast(Any, load_model)
+            self._models[model_name] = load_model_any(model_name, fix_mistral_regex=True)
         return self._models[model_name]
+
+    def _get_scale(self) -> str:
+        return "0.6B" if "0.6B" in self.model_name else "1.7B"
+
+    def _get_clone_model_name(self) -> str:
+        if self._get_scale() == "0.6B":
+            return DEFAULT_MLX_BASE_MODEL_06
+        return DEFAULT_MLX_BASE_MODEL
+
+    def _get_custom_voice_model_name(self) -> str:
+        if self._get_scale() == "0.6B":
+            return DEFAULT_MLX_CUSTOMVOICE_MODEL_06
+        return DEFAULT_MLX_CUSTOMVOICE_MODEL
     
     def generate_speech(self, text: str, mode: str, **kwargs) -> bytes:
         import soundfile as sf
         import io
         
         if mode == "custom_voice":
-            model = self._get_model(self.model_name)
+            model = self._get_model(self._get_custom_voice_model_name())
             speaker = kwargs.get('speaker', 'Chelsie')
             language = kwargs.get('language', 'English')
-            
-            results = list(model.generate(
-                text=text,
-                voice=speaker,
-                language=language,
-            ))
+            instruct = kwargs.get('instruct')
+
+            generate_kwargs = {
+                "text": text,
+                "voice": speaker,
+                "language": language,
+            }
+            if instruct:
+                generate_kwargs["instruct"] = instruct
+
+            results = list(model.generate(**generate_kwargs))
+
+        elif mode == "custom_voice_clone":
+            ref_audio = kwargs.get('ref_audio')
+            if not ref_audio:
+                raise ValueError("ref_audio is required for custom_voice_clone mode")
+
+            language = kwargs.get('language', 'English')
+            ref_text = kwargs.get('ref_text') or load_voice_ref_text(str(ref_audio))
+            instruct = kwargs.get('instruct')
+            model = self._get_model(self._get_custom_voice_model_name())
+
+            generate_kwargs = {
+                "text": text,
+                "language": language,
+                "ref_audio": ref_audio,
+                "ref_text": ref_text,
+            }
+            if instruct:
+                generate_kwargs["instruct"] = instruct
+
+            results = list(model.generate(**generate_kwargs))
             
         elif mode == "voice_clone":
             ref_audio = kwargs.get('ref_audio')
             language = kwargs.get('language', 'English')
-            model = self._get_model(DEFAULT_MLX_BASE_MODEL)
+            model = self._get_model(self._get_clone_model_name())
+            if not ref_audio:
+                raise ValueError("ref_audio is required for voice_clone mode")
             
             # Load the specific ref_text used when generating this voice
-            ref_text = load_voice_ref_text(ref_audio)
+            ref_text = load_voice_ref_text(str(ref_audio))
             logger.debug(f"Using ref_text: {ref_text[:60]}...")
             
             results = list(model.generate(
@@ -208,9 +228,7 @@ class ReplicateBackend(Qwen3Backend):
         os.environ["REPLICATE_POLL_INTERVAL"] = "2.0"
         
     def validate_config(self):
-        try:
-            import replicate
-        except ImportError:
+        if importlib.util.find_spec("replicate") is None:
             raise ImportError("replicate is required. Install with: pip install replicate")
         
         if not self.api_token:
@@ -229,6 +247,20 @@ class ReplicateBackend(Qwen3Backend):
         
         if mode == "custom_voice":
             input_params["speaker"] = kwargs.get('speaker', 'Serena')
+            instruct = kwargs.get('instruct')
+            if instruct:
+                input_params["instruct"] = instruct
+        elif mode == "custom_voice_clone":
+            ref_audio = kwargs.get('ref_audio')
+            input_params["mode"] = "voice_clone"
+            if ref_audio and os.path.exists(ref_audio):
+                input_params["reference_audio"] = open(ref_audio, "rb")
+            ref_text = kwargs.get('ref_text')
+            if ref_text:
+                input_params["reference_text"] = ref_text
+            instruct = kwargs.get('instruct')
+            if instruct:
+                input_params["instruct"] = instruct
         elif mode == "voice_clone":
             ref_audio = kwargs.get('ref_audio')
             if ref_audio and os.path.exists(ref_audio):
@@ -237,11 +269,7 @@ class ReplicateBackend(Qwen3Backend):
             input_params["voice_description"] = kwargs.get('voice_description', '')
         
         output = replicate.run(REPLICATE_MODEL, input=input_params)
-        
-        if output and hasattr(output, 'read'):
-            return output.read()
-        else:
-            raise RuntimeError("Replicate returned empty output")
+        return read_replicate_output(output)
 
 
 class AlibabaBackend(Qwen3Backend):
@@ -252,9 +280,7 @@ class AlibabaBackend(Qwen3Backend):
         self.model = model
         
     def validate_config(self):
-        try:
-            import requests
-        except ImportError:
+        if importlib.util.find_spec("requests") is None:
             raise ImportError("requests is required. Install with: pip install requests")
         
         if not self.api_key:
@@ -272,6 +298,9 @@ class AlibabaBackend(Qwen3Backend):
         # Map modes to Alibaba parameters
         if mode == "voice_design":
             voice_instruct = kwargs.get('voice_description', '')
+        elif mode == "custom_voice_clone":
+            instruct = kwargs.get('instruct', '')
+            voice_instruct = f"Clone voice from reference audio. {instruct}".strip()
         elif mode == "voice_clone":
             voice_instruct = "Clone voice from reference audio"
         else:
@@ -343,27 +372,7 @@ class Qwen3TTSProvider(BaseTTSProvider):
         return f"{super().__str__()}, backend={self.backend_name}"
     
     def _resolve_voice_file(self, ref_audio_value: str) -> Optional[Path]:
-        """Resolve a voice name or path to an actual file."""
-        path = Path(ref_audio_value).expanduser()
-        if path.exists() and path.is_file():
-            return path
-        
-        voice_name = ref_audio_value
-        supported_extensions = [".wav", ".mp3", ".m4a"]
-        
-        search_dirs = [
-            Path.home() / ".cache" / "epub_to_audiobook" / "voices",
-            Path("./voices"),
-        ]
-        
-        for search_dir in search_dirs:
-            if search_dir.exists():
-                for ext in supported_extensions:
-                    voice_path = search_dir / f"{voice_name}{ext}"
-                    if voice_path.exists():
-                        return voice_path
-        
-        return None
+        return resolve_voice_reference(ref_audio_value)
     
     def _get_language(self) -> str:
         lang = self.config.language or "en-US"
@@ -371,33 +380,42 @@ class Qwen3TTSProvider(BaseTTSProvider):
     
     def text_to_speech(self, text: str, output_file: str, audio_tags: AudioTags):
         # Resolve voice parameters
-        voice_params = resolve_parameter(self.config.voice_name, audio_tags)
+        voice_params = resolve_parameter(self.config.voice_name or "", audio_tags)
         
         if isinstance(voice_params, dict):
             voice_name = voice_params.get('voice_name', 'Serena')
             language = voice_params.get('language', self.config.language)
-            voice_description = voice_params.get('voice_description', 
-                getattr(self.config, 'qwen3_voice_description', None))
+            style_instruction = (
+                voice_params.get('instructions')
+                or voice_params.get('instruct')
+                or voice_params.get('voice_description')
+                or getattr(self.config, 'qwen3_voice_description', None)
+            )
             ref_audio = voice_params.get('ref_audio', None)
         else:
             voice_name = voice_params
             language = self.config.language
-            voice_description = getattr(self.config, 'qwen3_voice_description', None)
+            style_instruction = getattr(self.config, 'qwen3_voice_description', None)
             ref_audio = None
         
         language = self._get_language()
         
         # Determine mode
-        if voice_description:
-            mode = "voice_design"
-            kwargs = {'voice_description': voice_description, 'language': language}
-            logger.info(f"Using voice_design mode for chapter '{audio_tags.title}'")
-        elif ref_audio:
+        if ref_audio:
             resolved_path = self._resolve_voice_file(ref_audio)
             if resolved_path:
-                mode = "voice_clone"
-                kwargs = {'ref_audio': str(resolved_path), 'language': language}
-                logger.info(f"Using voice_clone mode for chapter '{audio_tags.title}' with {resolved_path}")
+                if style_instruction:
+                    mode = "custom_voice_clone"
+                    kwargs = {
+                        'ref_audio': str(resolved_path),
+                        'language': language,
+                        'instruct': style_instruction,
+                    }
+                    logger.info(f"Using custom_voice_clone mode for chapter '{audio_tags.title}' with {resolved_path}")
+                else:
+                    mode = "voice_clone"
+                    kwargs = {'ref_audio': str(resolved_path), 'language': language}
+                    logger.info(f"Using voice_clone mode for chapter '{audio_tags.title}' with {resolved_path}")
             else:
                 logger.warning(f"Could not find voice file for '{ref_audio}', falling back to voice_design")
                 mode = "voice_design"
@@ -405,7 +423,15 @@ class Qwen3TTSProvider(BaseTTSProvider):
         elif voice_name in (QWEN3_VOICES + REPLICATE_SPEAKERS):
             mode = "custom_voice"
             kwargs = {'speaker': voice_name, 'language': language}
-            logger.info(f"Using custom_voice mode with speaker '{voice_name}' for chapter '{audio_tags.title}'")
+            if style_instruction:
+                kwargs['instruct'] = style_instruction
+                logger.info(f"Using custom_voice mode with instructions for chapter '{audio_tags.title}'")
+            else:
+                logger.info(f"Using custom_voice mode with speaker '{voice_name}' for chapter '{audio_tags.title}'")
+        elif style_instruction:
+            mode = "voice_design"
+            kwargs = {'voice_description': style_instruction, 'language': language}
+            logger.info(f"Using voice_design mode for chapter '{audio_tags.title}'")
         else:
             mode = "voice_design"
             kwargs = {'voice_description': "A clear and natural speaking voice", 'language': language}
